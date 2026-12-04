@@ -74,11 +74,11 @@ def _search_schema():
 
 class _PlayerIntent(IntentHandler):
     async def _player(self, intent_obj: Intent):
-        from . import player
+        from . import target
 
-        entity = player(intent_obj.hass)
+        entity, message = target(intent_obj.hass, intent_obj)
         if entity is None:
-            return None, _speech(intent_obj, "Ютуб не настроен")
+            return None, _speech(intent_obj, message or "Ютуб не настроен")
         return entity, None
 
 
