@@ -29,9 +29,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     store = hass.data.setdefault(DOMAIN, {"entries": {}})
     store["entries"][entry.entry_id] = {"client": client, "host": _entry_host(entry.data)}
     if not store.get("voice"):
-        register(hass)
-        await _install_sentences(hass)
+        # Claim this before the await. A second station can set up at the
+        # same time, and another register() overwrites the same intent names.
         store["voice"] = True
+        register(hass)
+        try:
+            await _install_sentences(hass)
+        except Exception:
+            unregister(hass)
+            store["voice"] = False
+            raise
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     return True
