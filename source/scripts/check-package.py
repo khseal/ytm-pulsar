@@ -33,12 +33,12 @@ with tempfile.TemporaryDirectory(prefix='ytm-package-check-') as directory:
     invoke('install', '--yes', package)
     assert invoke('list').split() == ['local/ytm-alice',version,args.platform]
     root = temporary/'root'
-    for binary in ('ytm-alice','ytm-alice-player','ytm-alice-resolver','ytm-alice-player-armhf','ytm-alice-player-arm64','alice-media','bt-proxy'):
+    for binary in ('ytm-alice', 'ytm-alice-resolver'):
         link = root/'bin'/binary
         assert link.is_symlink() and link.resolve().is_file() and os.access(link, os.X_OK), binary
-    for binary, elf_class in [('ytm-alice-player-armhf', 1), ('ytm-alice-player-arm64', 2)]:
-        assert (root/'bin'/binary).read_bytes()[:5] == b'\x7fELF'+bytes([elf_class])
-    assert (root/'bin/ytm-alice-player').read_bytes().startswith(b'#!/bin/sh')
+    # The station package no longer ships the native players or the bt-proxy media layer.
+    for binary in ('ytm-alice-player', 'ytm-alice-player-armhf', 'ytm-alice-player-arm64', 'alice-media', 'bt-proxy'):
+        assert not (root/'bin'/binary).exists(), binary
     # The resolver is a self-contained ARM32 binary: no firmware loader or
     # optional libatomic/libstdc++ may become a hidden installation requirement.
     helper = (root/'bin/ytm-alice-resolver').read_bytes()
@@ -47,8 +47,10 @@ with tempfile.TemporaryDirectory(prefix='ytm-package-check-') as directory:
     entry_size, count = struct.unpack_from('<HH', helper, 42)
     assert all(struct.unpack_from('<I', helper, offset+i*entry_size)[0] not in (2, 3)
                for i in range(count)), 'resolver has dynamic dependencies'
-    for name in ('LICENSE','THIRD_PARTY_NOTICES.md','media/UPSTREAM-LICENSE','media/upstream/src/main.rs'):
+    for name in ('LICENSE', 'THIRD_PARTY_NOTICES.md'):
         assert (root/'share/local.ytm-alice'/name).is_file(), name
+    for name in ('media/UPSTREAM-LICENSE', 'media/upstream/src/main.rs'):
+        assert not (root/'share/local.ytm-alice'/name).exists(), name
     forbidden = {'youtube-session.json','state.json','settings.json','id_ed25519','cookies.sqlite','target','.git'}
     assert not any(path.name in forbidden for path in (root/'pkgs').rglob('*'))
     data = root/'var/local.ytm-alice'
@@ -61,27 +63,26 @@ with tempfile.TemporaryDirectory(prefix='ytm-package-check-') as directory:
     settings.chmod(0o600)
     invoke('remove', 'local/ytm-alice')
     assert not invoke('list').strip()
-    assert not (root/'bin/bt-proxy').exists()
-    # Synthetic old packages exercise the real conflicts/replaces upgrade path.
-    for name, binaries in [('ytm-alice', ('ytm-alice','ytm-alice-player')),
-                            ('alice-media', ('alice-media','bt-proxy'))]:
-        source = temporary/name
-        source.mkdir()
-        program = source/'program'
-        program.write_text('#!/bin/sh\nexit 0\n')
-        program.chmod(0o755)
-        (source/'yam.yaml').write_text('name: local/'+name+'\nversion: 0.0.1\nlicense: MIT\n'
-            'description: Upgrade fixture\ntargets: ['+args.platform+']\nfiles:\n'+
-            ''.join('  bin/'+binary+': program\n' for binary in binaries))
-        artifact = temporary/(name+'.yampkg')
-        invoke('pack', source, '--output', artifact)
-        invoke('install', '--yes', artifact)
+    for binary in ('ytm-alice', 'ytm-alice-resolver'):
+        assert not (root/'bin'/binary).exists(), binary
+    # An older ytm-alice is replaced in place. The package no longer conflicts
+    # with or replaces a separate alice-media install.
+    source = temporary/'ytm-alice'
+    source.mkdir()
+    program = source/'program'
+    program.write_text('#!/bin/sh\nexit 0\n')
+    program.chmod(0o755)
+    (source/'yam.yaml').write_text('name: local/ytm-alice\nversion: 0.0.1\nlicense: MIT\n'
+        'description: Upgrade fixture\ntargets: ['+args.platform+']\nfiles:\n'
+        '  bin/ytm-alice: program\n')
+    artifact = temporary/'ytm-alice.yampkg'
+    invoke('pack', source, '--output', artifact)
+    invoke('install', '--yes', artifact)
     invoke('install', '--yes', package)
     assert invoke('list').split() == ['local/ytm-alice',version,args.platform]
-    assert not (root/'pkgs/local/alice-media').exists()
     assert session.read_text() == '{"fixture":"session-preservation"}'
     assert session.stat().st_mode & 0o777 == 0o600
     assert settings.read_text() == '{"web_addr":":24721","radio":false}'
     assert settings.stat().st_mode & 0o777 == 0o600
     invoke('doctor')
-    print(args.platform+': seven executables, clean install, upgrade from two packages, removal, session preservation and doctor OK')
+    print(args.platform+': service and resolver, clean install, upgrade, removal, session preservation and doctor OK')
