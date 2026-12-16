@@ -28,7 +28,7 @@ from .const import (
 
 
 def register(hass: HomeAssistant) -> None:
-    """Register the YouTube phrases. Repeating this replaces the same intents."""
+    """Register the YouTube phrases. Call once; a second call overwrites them."""
     for handler in HANDLERS:
         async_register(hass, handler())
 
