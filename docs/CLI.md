@@ -98,14 +98,11 @@ ytm-alice config set web_hosts '[]'
 YouTube HTTP 429 повторные запросы воспроизведения приостанавливаются на 2 минуты;
 повторный отказ увеличивает паузу до 30 минут. Уже полученные ссылки продолжают работать.
 
-Для ручной установки `.yampkg` на самой Станции:
-
-Выберите пакет для своей модели: `yandexmicro` — Лайт 1,
-`yandexmini_2` — Мини 2 обеих версий. Ниже приведён пример для Лайт 1;
-для Мини 2 используйте файл `ytm-alice-0.7.6-yandexmini_2.yampkg`.
+Для ручной установки `.yampkg` на самой Станции пакет один и только для
+колонки `plum` (Яндекс Станция Лайт 2):
 
 ```sh
-yam install --yes /tmp/ytm-alice-0.7.6-yandexmicro.yampkg
+yam install --yes /tmp/ytm-alice-0.7.6-plum.yampkg
 /data/yam/bin/ytm-alice daemon install
 yam doctor
 ```

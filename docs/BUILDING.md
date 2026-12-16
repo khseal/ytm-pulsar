@@ -35,20 +35,14 @@ YTM_PUBLIC_RELEASE_SMOKE=1 go test -run 'TestPublic(ReleaseSmoke|DeviceCode)' -v
 
 ## Сборка
 
-Физические проверки пока подтверждены на Лайт 1 и Мини 2 с часами.
-Для 12 Linux-моделей предусмотрена проверка в kuyase; её результаты и ограничения
-указаны в [матрице](KUYASE-MATRIX.md). Android/YaOS-модели не поддерживаются.
+Пакет Станции один и только для колонки `plum` (Яндекс Станция Лайт 2).
+`yam.yaml` указывает эту цель. CI не упаковывает остальные id из
+`source/platforms.py`. YAM v2 сверяет target пакета с платформой устройства,
+поэтому пакет `plum` на другую модель не ставится. Архив
+`ytm-alice-station.tar.gz` содержит этот пакет.
 
-Все платформы из `source/platforms.py` используют общий набор бинарников.
-Плеер выбирает ARM32/ARM64 по ELF-классу `libquasar_gstreamer.so`, а не по
-`uname`: на многих Станциях ARM64-ядро с ARM32 userspace. Оба плеера включены
-в каждый пакет. Мини 2 без часов использует профиль YAM `yandexmini_2`,
-Лайт 2 без часов — `plum`, Станция 2 — `yandexstation_2`.
-
-YAM v2 проверяет точное совпадение target пакета и платформы устройства.
-Поэтому CI собирает нативные файлы один раз, затем упаковывает их для каждой
-платформы. Общий `ytm-alice-station.tar.gz` содержит все эти пакеты; единый
-`.yampkg` потребует поддержки универсального target в самом YAM.
+Матрица kuyase для 0.7.5 — историческая проверка других моделей, не набор
+пакетов этого выпуска: [матрица](KUYASE-MATRIX.md). Android/YaOS-модели не поддерживаются.
 
 При HTTPS приложение использует системное хранилище CA и штатные бандлы
 `/system/vendor/quasar/certs/ca-certificates.crt` и
@@ -71,11 +65,9 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags='-s -w' -o dis
 git clone https://github.com/nyakokitsu/yam.git ../.build/yam
 git -C ../.build/yam checkout 887c9d17f370a89b2d938f5a3369076ff851dfae
 cargo build --locked --release --manifest-path ../.build/yam/Cargo.toml --bin yam
-for platform in $(python3 -c "from platforms import PLATFORMS; print(' '.join(PLATFORMS))"); do
-  python3 package.py --platform "$platform" --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms
-  python3 scripts/check-package.py --platform "$platform" --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms "../release/ytm-alice-0.7.6-$platform.yampkg"
-done
-python3 scripts/release-assets.py ../release/*.yampkg
+python3 package.py --platform plum --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms
+python3 scripts/check-package.py --platform plum --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms "../release/ytm-alice-0.7.6-plum.yampkg"
+python3 scripts/release-assets.py ../release/ytm-alice-0.7.6-plum.yampkg
 ```
 
 Артефакты — в `release/` в корне репозитория. `yam.yaml` берёт README из корня, документацию из `docs/` и лицензии
@@ -103,7 +95,7 @@ gh workflow run manual-release.yml -f tag=v0.7.6 -f verified_run=43094092912
 ```
 
 Workflow требует успешные Linux-тесты, media tests / secret scan и Station package
-из указанного прогона, затем заново собирает и проверяет все пакеты. Публикация
+из указанного прогона, затем заново собирает и проверяет пакет `plum`. Публикация
 идёт из задания сборки после проверки SHA256SUMS; ожидание macOS не требуется.
 Исходный тег должен входить в `main`, версия тега должна совпадать с исходниками.
 Существующий стабильный релиз сохраняется только при совпадении набора файлов
