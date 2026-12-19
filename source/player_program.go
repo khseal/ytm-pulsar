@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"slices"
 	"strings"
 
 	"github.com/tdewolff/parse/v2"
@@ -28,12 +29,23 @@ func playerAssignment(op js.TokenType) bool {
 	return false
 }
 
-// Mirror the yt-dlp/ejs 0.8.0 preprocessing with a native parser. Meriyah's
-// JavaScript AST takes over 25s on a Station Micro. This only parses text;
-// all execution stays in the memory- and time-bounded isolated helper.
+// playerCallTarget describes what a call invokes: an identifier or a chain of them.
+type playerCallTarget struct {
+	name     string
+	member   bool
+	object   *playerCallTarget
+	property *playerCallTarget
+}
+
+// Mirror the yt-dlp/ejs 0.9.0 preprocessing (src/yt/solver/solvers.ts and setup.ts,
+// commits 40b7a7d and 1c493d6) with a native parser. Meriyah's JavaScript AST takes
+// over 25s on a Station Micro. This only parses text; all execution stays in the
+// memory- and time-bounded isolated helper.
 type playerRejected struct{ reason error }
 
-func (e playerRejected) Error() string { return "YouTube изменил структуру декодера аудиопотока" }
+func (e playerRejected) Error() string {
+	return "YouTube изменил структуру декодера аудиопотока"
+}
 func (e playerRejected) Unwrap() error { return e.reason }
 
 func preprocessPlayer(source string) (string, error) {
@@ -72,82 +84,18 @@ func preprocessPlayer(source string) (string, error) {
 	if body == nil || len(body.List) < skip {
 		return "", invalid
 	}
-	names := []string{}
-	shaped := []string{}
-	candidate := func(name js.IExpr, function *js.FuncDecl) {
-		if function.Async {
-			return
-		}
-		if urlFactoryShape(function) {
-			shaped = append(shaped, playerText(name))
-		}
-		for _, statement := range function.Body.List {
-			expression, ok := statement.(*js.ExprStmt)
-			if !ok {
-				continue
-			}
-			call, ok := ungroupPlayer(expression.Value).(*js.CallExpr)
-			if !ok || call.Optional || len(call.Args.List) != 2 {
-				continue
-			}
-			var object js.IExpr
-			switch member := ungroupPlayer(call.X).(type) {
-			case *js.DotExpr:
-				if member.Optional {
-					continue
-				}
-				object = member.X
-			case *js.IndexExpr:
-				if member.Optional {
-					continue
-				}
-				object = member.X
-			default:
-				continue
-			}
-			if _, ok := ungroupPlayer(object).(*js.Var); !ok {
-				continue
-			}
-			first, ok := call.Args.List[0].Value.(*js.LiteralExpr)
-			if !ok || (string(first.Data) != "'alr'" && string(first.Data) != `"alr"`) {
-				continue
-			}
-			second, ok := call.Args.List[1].Value.(*js.LiteralExpr)
-			if !ok || (string(second.Data) != "'yes'" && string(second.Data) != `"yes"`) {
-				continue
-			}
-			var text strings.Builder
-			name.JS(&text)
-			names = append(names, text.String())
-			return
-		}
-	}
+	helpers := playerFindPrototypeHelpers(body.List[skip:])
 	kept := make([]js.IStmt, 0, len(body.List))
 	for _, statement := range body.List[skip:] {
-		switch value := statement.(type) {
-		case *js.FuncDecl:
-			if value.Name != nil {
-				candidate(value.Name, value)
-			}
-		case *js.VarDecl:
-			for _, binding := range value.List {
-				if function, ok := binding.Default.(*js.FuncDecl); ok {
-					if name, ok := binding.Binding.(*js.Var); ok {
-						candidate(name, function)
-					}
+		if expression, ok := statement.(*js.ExprStmt); ok {
+			switch value := ungroupPlayer(expression.Value).(type) {
+			case *js.CallExpr:
+				if !playerCallsHelper(value, helpers) {
+					continue // Only the prototype helpers of the player may run.
 				}
-			}
-		case *js.ExprStmt:
-			switch expression := ungroupPlayer(value.Value).(type) {
 			case *js.BinaryExpr:
-				if !playerAssignment(expression.Op) {
+				if !playerAssignment(value.Op) {
 					continue
-				}
-				if function, ok := ungroupPlayer(expression.Y).(*js.FuncDecl); ok && expression.Op == js.EqToken {
-					switch ungroupPlayer(expression.X).(type) {
-					case *js.Var, *js.DotExpr, *js.IndexExpr:
-						candidate(expression.X, function)
-					}
 				}
 			case *js.LiteralExpr:
 			default:
@@ -156,20 +104,26 @@ func preprocessPlayer(source string) (string, error) {
 		}
 		kept = append(kept, statement)
 	}
-	if len(names) == 0 {
-		// Players with a string table write set('alr','yes') as
-		// a[g.d[e^7910]](g.d[e^6527],g.d[e^6786]); fall back to the shape.
-		names = shaped
-	}
-	if len(names) == 0 {
+	solutions := playerGetSolutions(kept)
+	if len(solutions) == 0 {
 		return "", playerRejected{errors.New("no transform function with set('alr','yes')")}
 	}
 	body.List = kept
 	var code strings.Builder
 	for _, kind := range []string{"sig", "n"} {
 		code.WriteString("_result." + kind + " = (_input) => {const results=new Set();for(const generate of [")
-		for _, name := range names {
-			code.WriteString("()=>{const url=(" + name + ")('https://youtube.com/watch?v=yt-dlp-wins','s',")
+		for _, solution := range solutions {
+			var callee strings.Builder
+			ungroupPlayer(solution.callee).JS(&callee)
+			code.WriteString("()=>{" + solution.code)
+			if solution.code != "" {
+				code.WriteString(";")
+			}
+			code.WriteString("const url=(" + callee.String() + ")(")
+			for _, argument := range solution.args {
+				code.WriteString(playerNumberText(argument) + ",")
+			}
+			code.WriteString("'https://youtube.com/watch?v=yt-dlp-wins','s',")
 			if kind == "sig" {
 				code.WriteString("encodeURIComponent(_input)")
 			} else {
@@ -202,61 +156,96 @@ func preprocessPlayer(source string) (string, error) {
 	return output.String(), nil
 }
 
-func playerText(node js.INode) string {
-	var text strings.Builder
-	node.JS(&text)
-	return text.String()
+// playerGetSolutions lists the functions that build the player's URL object
+// (getSolutions in solvers.ts).
+func playerGetSolutions(statements []js.IStmt) []playerSolver {
+	pool := playerExtractArray(statements)
+	var solutions []playerSolver
+	for _, statement := range statements {
+		if solution := playerExtract(statement, pool, statements); solution != nil {
+			solutions = append(solutions, *solution)
+		}
+	}
+	return solutions
 }
 
-// urlFactoryShape matches function(a,b,c){...;a=new U(a,!0);a[set](x,y);...;return a}:
-// the URL factory the transforms hang off, recognised without its literals.
-func urlFactoryShape(function *js.FuncDecl) bool {
-	params := function.Params.List
-	list := function.Body.List
-	if len(params) < 2 || len(list) < 3 {
+// playerCallsHelper reports whether a statement-level call is kept: only the
+// calls of the prototype helpers run, in a plain (not optional) chain.
+func playerCallsHelper(call *js.CallExpr, helpers []playerCallTarget) bool {
+	_, _, optional, _ := playerMember(call.X)
+	if call.Optional || optional {
 		return false
 	}
-	first, ok := params[0].Binding.(*js.Var)
-	if !ok {
-		return false
-	}
-	param := playerText(first)
-	if ret, ok := list[len(list)-1].(*js.ReturnStmt); !ok || ret.Value == nil || playerText(ungroupPlayer(ret.Value)) != param {
-		return false
-	}
-	for i := 0; i+1 < len(list)-1; i++ {
-		statement, ok := list[i].(*js.ExprStmt)
+	return slices.ContainsFunc(helpers, func(helper playerCallTarget) bool {
+		return helper.matches(call.X)
+	})
+}
+
+// playerFindPrototypeHelpers lists the functions assigned at the top level that
+// write a prototype (findPrototypeHelpers in solvers.ts, commit 40b7a7d). Their
+// calls stay in the program because the URL builder may need what they install.
+func playerFindPrototypeHelpers(body []js.IStmt) []playerCallTarget {
+	var helpers []playerCallTarget
+	for _, statement := range body {
+		expression, ok := statement.(*js.ExprStmt)
 		if !ok {
 			continue
 		}
-		assign, ok := ungroupPlayer(statement.Value).(*js.BinaryExpr)
-		if !ok || assign.Op != js.EqToken || playerText(ungroupPlayer(assign.X)) != param {
-			continue
-		}
-		create, ok := ungroupPlayer(assign.Y).(*js.NewExpr)
-		if !ok || create.Args == nil || len(create.Args.List) != 2 || playerText(ungroupPlayer(create.Args.List[0].Value)) != param {
-			continue
-		}
-		if flag, ok := ungroupPlayer(create.Args.List[1].Value).(*js.UnaryExpr); !ok || flag.Op != js.NotToken {
-			continue
-		}
-		next, ok := list[i+1].(*js.ExprStmt)
+		assignment, ok := ungroupPlayer(expression.Value).(*js.BinaryExpr)
 		if !ok {
-			return false
+			continue
 		}
-		call, ok := ungroupPlayer(next.Value).(*js.CallExpr)
-		if !ok || len(call.Args.List) != 2 {
-			return false
+		function, ok := ungroupPlayer(assignment.Y).(*js.FuncDecl)
+		if !ok {
+			continue
 		}
-		switch member := ungroupPlayer(call.X).(type) {
-		case *js.DotExpr:
-			return playerText(ungroupPlayer(member.X)) == param
-		case *js.IndexExpr:
-			return playerText(ungroupPlayer(member.X)) == param
+		for _, line := range function.Body.List {
+			setter, ok := line.(*js.ExprStmt)
+			if !ok {
+				continue
+			}
+			write, ok := ungroupPlayer(setter.Value).(*js.BinaryExpr)
+			if !ok {
+				continue
+			}
+			_, property, _, member := playerMember(write.X)
+			if name, _ := playerIdentifier(property); !member || name != "prototype" {
+				continue
+			}
+			if helper, ok := playerCallTargetOf(ungroupPlayer(assignment.X)); ok {
+				helpers = append(helpers, helper)
+			}
+			break
 		}
-		return false
 	}
-	return false
+	return helpers
+}
+
+// playerCallTargetOf describes an identifier or a chain of them
+// (makePrototypeHelpersIdentifier in solvers.ts).
+func playerCallTargetOf(expr js.IExpr) (playerCallTarget, bool) {
+	if object, property, _, member := playerMember(expr); member {
+		owner, ok := playerCallTargetOf(object)
+		if !ok {
+			return playerCallTarget{}, false
+		}
+		key, ok := playerCallTargetOf(property)
+		if !ok {
+			return playerCallTarget{}, false
+		}
+		return playerCallTarget{member: true, object: &owner, property: &key}, true
+	}
+	name, ok := playerIdentifier(expr)
+	return playerCallTarget{name: name}, ok
+}
+
+// matches reports whether a call target has this shape (matchesStructure in utils.ts).
+func (helper *playerCallTarget) matches(callee js.IExpr) bool {
+	if object, property, _, member := playerMember(callee); member {
+		return helper.member && helper.object.matches(object) && helper.property.matches(property)
+	}
+	name, ok := playerIdentifier(callee)
+	return ok && !helper.member && name == helper.name
 }
 
 // Browser globals supplied by the upstream EJS preprocessing stage.
@@ -267,4 +256,5 @@ if(typeof globalThis.document==='undefined'){globalThis.document=Object.create(n
 if(typeof globalThis.navigator==='undefined'){globalThis.navigator=Object.create(null);}
 if(typeof globalThis.self==='undefined'){globalThis.self=globalThis;}
 if(typeof globalThis.window==='undefined'){globalThis.window=globalThis;}
+globalThis.window.location=globalThis.location;
 `
