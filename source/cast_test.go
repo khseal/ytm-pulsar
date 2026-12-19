@@ -76,6 +76,36 @@ func TestCastStatus(t *testing.T) {
 	}
 }
 
+func TestParseScreenIDResponse(t *testing.T) {
+	id, secret, err := parseScreenIDResponse([]byte(`{"screenId":"abc","screenIdSecret":"c2VjcmV0"}`))
+	if err != nil || id != "abc" || secret != "c2VjcmV0" {
+		t.Fatalf("json: id=%q secret=%q err=%v", id, secret, err)
+	}
+	id, secret, err = parseScreenIDResponse([]byte(" plain-id \n"))
+	if err != nil || id != "plain-id" || secret != "" {
+		t.Fatalf("plain: id=%q secret=%q err=%v", id, secret, err)
+	}
+	if _, _, err = parseScreenIDResponse([]byte(`{"screenIdSecret":"x"}`)); err == nil {
+		t.Fatal("missing screenId must fail")
+	}
+}
+
+func TestBindQuerySendsScreenSecret(t *testing.T) {
+	c := &castReceiver{theme: "m", loungeTok: "tok", rid: 1}
+	c.cfg.DeviceID = "device"
+	c.cfg.Name = "Station"
+	c.cfg.ScreenSecret = "secret"
+	q := c.bindQuery("init")
+	if !strings.Contains(q, "screenIdSecret=secret") || !strings.Contains(q, "enforce_screen_id_secret_validation=true") {
+		t.Fatalf("bind query missing secret: %s", q)
+	}
+	c.cfg.ScreenSecret = ""
+	q = c.bindQuery("rpc")
+	if strings.Contains(q, "screenIdSecret") {
+		t.Fatalf("empty secret still sent: %s", q)
+	}
+}
+
 func TestResolveRateLimitGate(t *testing.T) {
 	c := newCatalog()
 	c.limitedUntil = time.Now().Add(time.Minute)

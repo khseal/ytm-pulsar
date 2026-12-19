@@ -42,11 +42,12 @@ const (
 )
 
 type castConfig struct {
-	DialUUID string `json:"dial_uuid"`
-	DeviceID string `json:"device_id"`
-	ScreenID string `json:"screen_id"`
-	Name     string `json:"name"`
-	Theme    string `json:"theme,omitempty"`
+	DialUUID     string `json:"dial_uuid"`
+	DeviceID     string `json:"device_id"`
+	ScreenID     string `json:"screen_id"`
+	ScreenSecret string `json:"screen_id_secret,omitempty"`
+	Name         string `json:"name"`
+	Theme        string `json:"theme,omitempty"`
 }
 
 type castMessage struct {
@@ -117,6 +118,12 @@ func loadCastConfig() castConfig {
 	}
 	if c.DeviceID == "" {
 		c.DeviceID = newUUID()
+	}
+	// YouTube now rejects Lounge bind without the secret issued together with
+	// the screen id. An id stored by an earlier version has no secret, so the
+	// next session asks for a fresh pair.
+	if c.ScreenID != "" && c.ScreenSecret == "" {
+		c.ScreenID = ""
 	}
 	if n := os.Getenv("YTM_ALICE_CAST_NAME"); n != "" {
 		c.Name = n
@@ -358,21 +365,50 @@ func (c *castReceiver) post(ctx context.Context, u string, form url.Values) ([]b
 	return b, resp.StatusCode, err
 }
 
-func (c *castReceiver) generateScreenID(ctx context.Context) (string, error) {
+func parseScreenIDResponse(body []byte) (id, secret string, err error) {
+	text := strings.TrimSpace(string(body))
+	if text == "" {
+		return "", "", errors.New("empty screen id")
+	}
+	if strings.HasPrefix(text, "{") {
+		var v struct {
+			ScreenID       string `json:"screenId"`
+			ScreenIDSecret string `json:"screenIdSecret"`
+		}
+		if json.Unmarshal([]byte(text), &v) != nil || v.ScreenID == "" {
+			return "", "", errors.New("invalid screen id JSON")
+		}
+		id, secret = v.ScreenID, v.ScreenIDSecret
+	} else {
+		id = text
+	}
+	if len(id) > 200 || len(secret) > 200 {
+		return "", "", errors.New("screen id too long")
+	}
+	return id, secret, nil
+}
+
+func (c *castReceiver) generateScreenID(ctx context.Context) (string, string, error) {
 	cctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, loungeBase+"/pairing/generate_screen_id", nil)
+	req, _ := http.NewRequestWithContext(cctx, http.MethodGet, loungeBase+"/pairing/generate_screen_id?enable_screen_id_secret_generation=true", nil)
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
 	defer resp.Body.Close()
 	b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	id := strings.TrimSpace(string(b))
-	if resp.StatusCode != 200 || id == "" || len(id) > 200 {
-		return "", fmt.Errorf("generate_screen_id: HTTP %d", resp.StatusCode)
+	if resp.StatusCode != 200 {
+		return "", "", fmt.Errorf("generate_screen_id: HTTP %d", resp.StatusCode)
 	}
-	return id, nil
+	id, secret, err := parseScreenIDResponse(b)
+	if err != nil {
+		return "", "", fmt.Errorf("generate_screen_id: %w", err)
+	}
+	if secret == "" {
+		return "", "", errors.New("generate_screen_id: missing screen id secret")
+	}
+	return id, secret, nil
 }
 
 func (c *castReceiver) loungeToken(ctx context.Context) (string, int64, error) {
@@ -436,14 +472,23 @@ func (c *castReceiver) registerPairingCode(ctx context.Context, code string) err
 	if screen == "" {
 		return errors.New("lounge session not ready")
 	}
-	_, status, err := c.post(ctx, loungeBase+"/pairing/register_pairing_code", url.Values{
+	form := url.Values{
 		"access_type":  {"permanent"},
 		"app":          {castScreenApp},
 		"pairing_code": {code},
 		"screen_id":    {screen},
 		"screen_name":  {c.cfg.Name},
 		"device_id":    {c.cfg.DeviceID},
-	})
+	}
+	c.mu.Lock()
+	secret := c.cfg.ScreenSecret
+	c.mu.Unlock()
+	if secret != "" {
+		form.Set("screenId", screen)
+		form.Set("screenIdSecret", secret)
+		form.Set("enforce_screen_id_secret_validation", "true")
+	}
+	_, status, err := c.post(ctx, loungeBase+"/pairing/register_pairing_code", form)
 	if err != nil {
 		return err
 	}
@@ -470,6 +515,10 @@ func (c *castReceiver) bindQuery(kind string) string {
 	v.Set("v", "2")
 	v.Set("zx", randHex(6))
 	v.Set("t", "1")
+	if c.cfg.ScreenSecret != "" {
+		v.Set("screenIdSecret", c.cfg.ScreenSecret)
+		v.Set("enforce_screen_id_secret_validation", "true")
+	}
 	devInfo := `{"brand":"Yandex","model":"Station","year":0,"os":"Linux","osVersion":"4.9","chipset":"","clientName":"TVHTML5","dialAdditionalDataSupportLevel":"unsupported","mdxDialServerType":"MDX_DIAL_SERVER_TYPE_UNKNOWN"}`
 	switch kind {
 	case "init":
@@ -548,12 +597,13 @@ func (c *castReceiver) runSession(ctx context.Context) error {
 	c.mu.Unlock()
 
 	if screen == "" {
-		id, err := c.generateScreenID(ctx)
+		id, secret, err := c.generateScreenID(ctx)
 		if err != nil {
 			return err
 		}
 		c.mu.Lock()
 		c.cfg.ScreenID = id
+		c.cfg.ScreenSecret = secret
 		c.mu.Unlock()
 		c.saveConfig()
 	}
@@ -562,6 +612,7 @@ func (c *castReceiver) runSession(ctx context.Context) error {
 		// A stale screen id: start over with a fresh one next time.
 		c.mu.Lock()
 		c.cfg.ScreenID = ""
+		c.cfg.ScreenSecret = ""
 		c.mu.Unlock()
 		c.saveConfig()
 		return err
@@ -575,6 +626,13 @@ func (c *castReceiver) runSession(ctx context.Context) error {
 		return err
 	}
 	if status != 200 {
+		if status == 403 {
+			c.mu.Lock()
+			c.cfg.ScreenID = ""
+			c.cfg.ScreenSecret = ""
+			c.mu.Unlock()
+			c.saveConfig()
+		}
 		return fmt.Errorf("bind init: HTTP %d", status)
 	}
 	msgs := parseCastMessages(string(body))

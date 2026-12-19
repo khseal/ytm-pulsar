@@ -27,7 +27,7 @@ import (
 	"time"
 )
 
-const version = "0.7.7"
+const version = "0.7.8"
 const relayAddr = "127.0.0.1:18883"
 
 func dataDir() string {

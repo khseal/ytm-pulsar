@@ -19,7 +19,7 @@ MPRIS-плееры видны штатной Алисе как виртуаль�
 Пакет Станции один и только для колонки `plum` (Яндекс Станция Лайт 2):
 
 ```sh
-yam install --yes /tmp/ytm-alice-0.7.7-plum.yampkg
+yam install --yes /tmp/ytm-alice-0.7.8-plum.yampkg
 /data/yam/bin/ytm-alice daemon install
 ```
 
