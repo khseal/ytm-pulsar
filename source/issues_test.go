@@ -265,8 +265,8 @@ func TestCollectionKeepsLongAndLiveTracks(t *testing.T) {
 	page := map[string]any{"contents": []any{
 		map[string]any{"playlistPanelVideoRenderer": map[string]any{
 			"videoId": "abcdefghijk", "title": map[string]any{"simpleText": "Эфир"},
-			"lengthText":          map[string]any{"simpleText": "LIVE"},
-			"navigationEndpoint":  map[string]any{"watchEndpoint": map[string]any{"videoId": "abcdefghijk", "playlistId": "PLtest"}},
+			"lengthText":         map[string]any{"simpleText": "LIVE"},
+			"navigationEndpoint": map[string]any{"watchEndpoint": map[string]any{"videoId": "abcdefghijk", "playlistId": "PLtest"}},
 		}},
 		map[string]any{"playlistPanelVideoRenderer": map[string]any{
 			"videoId": "bbcdefghijk", "title": map[string]any{"simpleText": "Архив"},
@@ -326,7 +326,10 @@ func TestPlayerTimestamp(t *testing.T) {
 	for player, want := range map[string]int{
 		`var a={signatureTimestamp:20761,b:1}`: 20761,
 		`c={sts:20760,d:2}`:                    20760,
-		`no timestamp here`:                    0,
+		// The embed and desktop players now publish an eight-digit timestamp.
+		`var a={signatureTimestamp:20802001,b:1}`: 20802001,
+		`c={sts:20802001,d:2}`:                    20802001,
+		`no timestamp here`:                       0,
 	} {
 		if got := playerTimestamp(player); got != want {
 			t.Errorf("%q: got %d, want %d", player, got, want)
