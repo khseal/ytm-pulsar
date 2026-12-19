@@ -102,7 +102,7 @@ YouTube HTTP 429 повторные запросы воспроизведени�
 колонки `plum` (Яндекс Станция Лайт 2):
 
 ```sh
-yam install --yes /tmp/ytm-alice-0.7.6-plum.yampkg
+yam install --yes /tmp/ytm-alice-0.7.7-plum.yampkg
 /data/yam/bin/ytm-alice daemon install
 yam doctor
 ```

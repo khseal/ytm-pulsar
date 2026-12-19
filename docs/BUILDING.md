@@ -70,8 +70,8 @@ git clone https://github.com/nyakokitsu/yam.git ../.build/yam
 git -C ../.build/yam checkout 887c9d17f370a89b2d938f5a3369076ff851dfae
 cargo build --locked --release --manifest-path ../.build/yam/Cargo.toml --bin yam
 python3 package.py --platform plum --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms
-python3 scripts/check-package.py --platform plum --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms "../release/ytm-alice-0.7.6-plum.yampkg"
-python3 scripts/release-assets.py ../release/ytm-alice-0.7.6-plum.yampkg
+python3 scripts/check-package.py --platform plum --yam ../.build/yam/target/release/yam --profiles ../.build/yam/platforms "../release/ytm-alice-0.7.7-plum.yampkg"
+python3 scripts/release-assets.py ../release/ytm-alice-0.7.7-plum.yampkg
 ```
 
 Артефакты — в `release/` в корне репозитория. `yam.yaml` берёт README из корня, документацию из `docs/` и лицензии
